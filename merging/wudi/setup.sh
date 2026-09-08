@@ -52,12 +52,22 @@ python3 main.py \
  --wudi_device cuda \
  --exclude ".*embed.*" ".*lm_head.*"
 
-# NEW ADAM_WUDI
+# NEW TA-ADAM_WUDI
 python3 main.py \
- --out /workspace/outs/wudi_ta_10 \
+ --out /workspace/outs/wudi_ta_1 \
  --merge_method wudi_merge \
  --wudi_iter 300 \
- --wudi_alpha 10 \
+ --wudi_alpha 1 \
+ --wudi_weight_decay 0.0 \
+ --wudi_device cuda \
+ --exclude ".*embed.*" ".*lm_head.*"
+
+# NEW TA-ADAM_WUDI GEMMA
+python3 main_gemma.py \
+ --out ~/outs/wudi_ta_gemma_fp32_1_iter_5 \
+ --merge_method wudi_merge \
+ --wudi_iter 5 \
+ --wudi_alpha 1 \
  --wudi_weight_decay 0.0 \
  --wudi_device cuda \
  --exclude ".*embed.*" ".*lm_head.*"
