@@ -2,3 +2,5 @@ scripts/init.sh
 merging/wudi/__pycache__/*
 tools/*
 scripts/activate_fit_env.sh
+results/*
+artifacts/*

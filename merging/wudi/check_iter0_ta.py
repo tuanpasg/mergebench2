@@ -17,7 +17,7 @@ from pathlib import Path
 
 import torch
 
-from wudi_e1_e2_analysis import (
+from wudi_analysis_common import (
     CheckpointReader, DEFAULT_KEY_REGEX, DEFAULT_MODULES, FAMILY_CHECKPOINTS,
     resolve_checkpoint_reference, resolve_layers,
 )

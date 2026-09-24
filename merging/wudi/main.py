@@ -86,6 +86,8 @@ def parse_args():
                     default="wudi_all_linear",
                     help="Which parameter subset to optimize with WUDI")
     ap.add_argument("--wudi_iter", type=int, default=200)
+    ap.add_argument("--wudi_snapshot_dir", default=None,
+                    help="New directory for FP32 E2/E5 snapshots of exactly 20 matrices at 0/15/50/100/300")
     ap.add_argument("--wudi_lr", type=float, default=1e-5)
     ap.add_argument("--wudi_weight_decay", type=float, default=0.0)
     ap.add_argument("--wudi_alpha", "--alpha", dest="wudi_alpha", type=float, default=0.0,
@@ -112,6 +114,9 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.wudi_snapshot_dir and (args.merge_method != "wudi_merge" or
+                                  args.wudi_iter != 300 or args.wudi_warm_start or args.scaling != 1.0):
+        raise ValueError("Snapshot export requires wudi_merge, iter=300, cold start, scaling=1")
     args.effective_exclude = DEFAULT_EXCLUDE + args.exclude
     dtype_map = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
     dtype = dtype_map[args.dtype]
@@ -119,10 +124,12 @@ def main():
     # 1) Load base + finetunes (CausalLM)
     base_model = utils.load_causallm(BASE, dtype=dtype, device_map=args.device_map)
     ft_models = []
+    revisions = {BASE: getattr(base_model.config, "_commit_hash", None)}
     ft_names = []
     for name, mid in FT_MODELS:
         ft_names.append(name)
         ft_models.append(utils.load_causallm(mid, dtype=dtype, device_map=args.device_map))
+        revisions[mid] = getattr(ft_models[-1].config, "_commit_hash", None)
 
     # 2) Wrap into param objects
     base_p = param(base_model)
@@ -173,6 +180,16 @@ def main():
             merge_kwargs["sparsify_variant"] = args.wudi_sparsify_variant
         if args.merge_method == "selective_wudi_merge":
             merge_kwargs["variant"] = args.wudi_variant
+
+        if args.wudi_snapshot_dir:
+            from wudi_snapshots import SnapshotWriter
+            merge_kwargs["snapshot_writer"] = SnapshotWriter(
+                args.wudi_snapshot_dir, base_p.keys(),
+                {"arguments": vars(args), "revisions": revisions,
+                 "expert_order": ft_names, "eps": 1e-12,
+                 "torch_version": torch.__version__,
+                 "snapshot_timing": "0 before first update; others immediately after Adam step",
+                 "representation": "unscaled FP32 task delta before dtype cast and base addition"})
 
         merged_p = merge_fn(**merge_kwargs)
     else:

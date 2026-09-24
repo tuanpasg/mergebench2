@@ -35,6 +35,7 @@ class MergingMethod:
         warm_start: bool = True,
         cfs_ridge: float = 1e-5,
         loss_steps: list = None,
+        snapshot_callback=None,
     ):
         loss_steps = [0, 1, 10, 50, 100, iter_num]
         metrics = []
@@ -138,6 +139,8 @@ class MergingMethod:
         )
 
         active_loss_steps = set(loss_steps or [])
+        if snapshot_callback is not None:
+            snapshot_callback(0, merging_vector, vectors_f, weights)
 
         def _measure_loss_and_gradient_norm(step: int):
             opt.zero_grad(set_to_none=True)
@@ -220,6 +223,8 @@ class MergingMethod:
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if snapshot_callback is not None:
+                snapshot_callback(step, merging_vector, vectors_f, weights)
 
             if step in active_loss_steps:
                 _measure_loss_and_gradient_norm(step=step)
@@ -456,6 +461,7 @@ class MergingMethod:
         cfs_ridge: float = 1e-5,
         loss_log_path: str = None,
         verbose: bool = True,
+        snapshot_writer=None,
     ):
         """
         WUDI-style merge:
@@ -465,6 +471,8 @@ class MergingMethod:
           - Return base + scaling * merged_task_vector
         """
         base_keys = list(base_model.keys())
+        if snapshot_writer is not None and (warm_start or iter_num != 300 or scaling != 1.0):
+            raise ValueError("Snapshots require cold start, iter_num=300, scaling=1")
 
         def _use_wudi_for_key(name: str, t: torch.Tensor) -> bool:
             if t.ndim != 2:
@@ -499,6 +507,7 @@ class MergingMethod:
                     warm_start=warm_start,
                     cfs_ridge=cfs_ridge,
                     loss_steps=loss_steps,
+                    snapshot_callback=snapshot_writer.callback(k) if snapshot_writer is not None else None,
                 )
                 if loss_log_path and metrics:
                     loss_log_rows.extend({
@@ -521,6 +530,8 @@ class MergingMethod:
             del vecs_cpu, merged_delta
 
         self._write_wudi_loss_csv(loss_log_path, loss_log_rows)
+        if snapshot_writer is not None:
+            snapshot_writer.finish()
         return base_model
 
     @utils.args_inspector

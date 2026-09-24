@@ -13,6 +13,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Load the permanent FIT paths, Conda integration, and node-local TMPDIR.
 source "$SCRIPT_DIR/activate_fit_env.sh"
 
+# A Slurm wrapper may stage the Hugging Face dataset cache on node-local
+# storage.  Apply this override after activate_fit_env.sh, which otherwise
+# points HF_HOME back to the persistent /media cache.
+if [[ -n "${EVAL_HF_HOME:-}" ]]; then
+  export HF_HOME="$EVAL_HF_HOME"
+  export HF_HUB_CACHE="${EVAL_HF_HUB_CACHE:-$HF_HOME/hub}"
+  export HF_DATASETS_CACHE="${EVAL_HF_DATASETS_CACHE:-$HF_HOME/datasets}"
+  export HF_ASSETS_CACHE="${EVAL_HF_ASSETS_CACHE:-$HF_HOME/assets}"
+  mkdir -p "$HF_HUB_CACHE" "$HF_DATASETS_CACHE" "$HF_ASSETS_CACHE"
+fi
+
 EVAL_START_TIME="$(date +%s)"
 report_total_time() {
   local exit_code=$?
@@ -28,6 +39,7 @@ echo "MODEL:        $MODEL"
 echo "OUTPUT_PATH:  $OUTPUT_PATH"
 echo "SLURM_JOB_ID: ${SLURM_JOB_ID:-not-running-under-slurm}"
 echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES:-not-set}"
+echo "HF_HOME:      $HF_HOME"
 
 # Normalize OUTPUT_PATH to absolute (optional but safer)
 OUTPUT_PATH="$(readlink -f "$OUTPUT_PATH")"

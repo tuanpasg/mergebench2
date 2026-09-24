@@ -60,7 +60,8 @@ def args_inspector(func):
     @wraps(func)
     def inner(*args, **kwargs):
         params = list(inspect.signature(func).parameters.keys())
-        kwargs = {k: kwargs[k] for k in params if (k != 'self')}
+        # Omitted optional arguments must use the wrapped function's defaults.
+        kwargs = {k: kwargs[k] for k in params if k != 'self' and k in kwargs}
         return func(*args, **kwargs)
 
     return inner

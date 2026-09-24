@@ -129,37 +129,176 @@ def load_metadata(directory: Path) -> dict:
     return payload
 
 
-def validate_metadata_compatibility(wudi: dict, ta_wudi: dict) -> None:
-    comparisons = {
-        "family": (wudi.get("family"), ta_wudi.get("family")),
-        "base_repo_id": (wudi.get("base_repo_id"), ta_wudi.get("base_repo_id")),
-        "expert_repo_ids": (
-            wudi.get("expert_repo_ids"),
-            ta_wudi.get("expert_repo_ids"),
-        ),
-        "base": (wudi.get("base"), ta_wudi.get("base")),
-        "experts": (wudi.get("experts"), ta_wudi.get("experts")),
-        "selected_layers": (
-            wudi.get("selected_layers"),
-            ta_wudi.get("selected_layers"),
-        ),
-        "selected_modules": (
-            wudi.get("selected_modules"),
-            ta_wudi.get("selected_modules"),
-        ),
-        "spectral_band_definition": (
-            wudi.get("spectral_band_definition"),
-            ta_wudi.get("spectral_band_definition"),
-        ),
-        "precision": (wudi.get("precision"), ta_wudi.get("precision")),
-    }
-    wudi_args = wudi.get("arguments", {})
-    ta_args = ta_wudi.get("arguments", {})
-    for argument in MATCHED_ARGUMENTS:
-        comparisons[f"arguments.{argument}"] = (
-            wudi_args.get(argument),
-            ta_args.get(argument),
+def _nested(payload: dict, *keys: str):
+    value = payload
+    for key in keys:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
+
+
+def _fp32_metadata_comparisons(wudi: dict, ta_wudi: dict) -> dict:
+    """Return compatibility fields emitted by wudi_e2_fp32_analysis.py."""
+    wudi_manifest = wudi.get("source_manifest")
+    ta_manifest = ta_wudi.get("source_manifest")
+    if not isinstance(wudi_manifest, dict) or not isinstance(ta_manifest, dict):
+        raise ValueError(
+            "E2 metadata schema mismatch: both inputs must either contain "
+            "source_manifest or use the legacy E1/E2 metadata schema"
         )
+    for label, manifest in (("WUDI", wudi_manifest), ("TA-WUDI", ta_manifest)):
+        selected = manifest.get("selected_keys")
+        completed = manifest.get("completed_keys")
+        if manifest.get("complete") is not True:
+            raise ValueError(f"{label} FP32 source manifest is not complete")
+        if not isinstance(selected, list) or not selected:
+            raise ValueError(f"{label} FP32 source manifest has no selected keys")
+        if not isinstance(completed, list) or set(completed) != set(selected):
+            raise ValueError(
+                f"{label} FP32 source manifest completed keys do not match selected keys"
+            )
+
+    comparisons = {
+        "source_manifest.schema_version": (
+            wudi_manifest.get("schema_version"),
+            ta_manifest.get("schema_version"),
+        ),
+        "source_manifest.complete": (
+            wudi_manifest.get("complete"),
+            ta_manifest.get("complete"),
+        ),
+        "source_manifest.steps": (
+            wudi_manifest.get("steps"),
+            ta_manifest.get("steps"),
+        ),
+        "source_manifest.selected_keys": (
+            wudi_manifest.get("selected_keys"),
+            ta_manifest.get("selected_keys"),
+        ),
+        "source_manifest.completed_keys": (
+            wudi_manifest.get("completed_keys"),
+            ta_manifest.get("completed_keys"),
+        ),
+        "source_manifest.layers": (
+            wudi_manifest.get("layers"),
+            ta_manifest.get("layers"),
+        ),
+        "source_manifest.metadata.revisions": (
+            _nested(wudi_manifest, "metadata", "revisions"),
+            _nested(ta_manifest, "metadata", "revisions"),
+        ),
+        "source_manifest.metadata.expert_order": (
+            _nested(wudi_manifest, "metadata", "expert_order"),
+            _nested(ta_manifest, "metadata", "expert_order"),
+        ),
+        "source_manifest.metadata.eps": (
+            _nested(wudi_manifest, "metadata", "eps"),
+            _nested(ta_manifest, "metadata", "eps"),
+        ),
+        "source_manifest.metadata.torch_version": (
+            _nested(wudi_manifest, "metadata", "torch_version"),
+            _nested(ta_manifest, "metadata", "torch_version"),
+        ),
+        "source_manifest.metadata.snapshot_timing": (
+            _nested(wudi_manifest, "metadata", "snapshot_timing"),
+            _nested(ta_manifest, "metadata", "snapshot_timing"),
+        ),
+        "source_manifest.metadata.representation": (
+            _nested(wudi_manifest, "metadata", "representation"),
+            _nested(ta_manifest, "metadata", "representation"),
+        ),
+        "displacement_reference": (
+            wudi.get("displacement_reference"),
+            ta_wudi.get("displacement_reference"),
+        ),
+        "curvature": (wudi.get("curvature"), ta_wudi.get("curvature")),
+        "undefined_zero_displacement_ratios": (
+            wudi.get("undefined_zero_displacement_ratios"),
+            ta_wudi.get("undefined_zero_displacement_ratios"),
+        ),
+    }
+
+    for argument in (
+        "scaling",
+        "dtype",
+        "device_map",
+        "merge_method",
+        "exclude",
+        "wudi_variant",
+        "wudi_iter",
+        "wudi_lr",
+        "wudi_weight_decay",
+        "wudi_device",
+        "wudi_warm_start",
+        "wudi_cfs_ridge",
+        "wudi_fallback",
+        "wudi_fallback_scaling",
+        "wudi_K",
+        "wudi_sparsify_variant",
+        "effective_exclude",
+    ):
+        comparisons[f"source_manifest.metadata.arguments.{argument}"] = (
+            _nested(wudi_manifest, "metadata", "arguments", argument),
+            _nested(ta_manifest, "metadata", "arguments", argument),
+        )
+
+    for argument in (
+        "displacement_probes",
+        "lanczos_steps",
+        "matrix_chunk_rows",
+        "seed",
+    ):
+        comparisons[f"arguments.{argument}"] = (
+            _nested(wudi, "arguments", argument),
+            _nested(ta_wudi, "arguments", argument),
+        )
+
+    wudi_alpha = _nested(wudi_manifest, "metadata", "arguments", "wudi_alpha")
+    ta_alpha = _nested(ta_manifest, "metadata", "arguments", "wudi_alpha")
+    if wudi_alpha is None or ta_alpha is None:
+        raise ValueError("FP32 E2 metadata is missing wudi_alpha")
+    if not math.isclose(float(wudi_alpha), 0.0, abs_tol=1e-15):
+        raise ValueError(f"Expected original-WUDI wudi_alpha=0, observed {wudi_alpha}")
+    if float(ta_alpha) <= 0.0:
+        raise ValueError(f"Expected TA-WUDI wudi_alpha>0, observed {ta_alpha}")
+    return comparisons
+
+
+def validate_metadata_compatibility(wudi: dict, ta_wudi: dict) -> None:
+    if "source_manifest" in wudi or "source_manifest" in ta_wudi:
+        comparisons = _fp32_metadata_comparisons(wudi, ta_wudi)
+    else:
+        comparisons = {
+            "family": (wudi.get("family"), ta_wudi.get("family")),
+            "base_repo_id": (wudi.get("base_repo_id"), ta_wudi.get("base_repo_id")),
+            "expert_repo_ids": (
+                wudi.get("expert_repo_ids"),
+                ta_wudi.get("expert_repo_ids"),
+            ),
+            "base": (wudi.get("base"), ta_wudi.get("base")),
+            "experts": (wudi.get("experts"), ta_wudi.get("experts")),
+            "selected_layers": (
+                wudi.get("selected_layers"),
+                ta_wudi.get("selected_layers"),
+            ),
+            "selected_modules": (
+                wudi.get("selected_modules"),
+                ta_wudi.get("selected_modules"),
+            ),
+            "spectral_band_definition": (
+                wudi.get("spectral_band_definition"),
+                ta_wudi.get("spectral_band_definition"),
+            ),
+            "precision": (wudi.get("precision"), ta_wudi.get("precision")),
+        }
+        wudi_args = wudi.get("arguments", {})
+        ta_args = ta_wudi.get("arguments", {})
+        for argument in MATCHED_ARGUMENTS:
+            comparisons[f"arguments.{argument}"] = (
+                wudi_args.get(argument),
+                ta_args.get(argument),
+            )
     mismatches = {
         name: {"wudi": left, "ta_wudi": right}
         for name, (left, right) in comparisons.items()
@@ -176,6 +315,64 @@ def require_columns(frame: pd.DataFrame, columns: Iterable[str], source: str) ->
     missing = [column for column in columns if column not in frame.columns]
     if missing:
         raise ValueError(f"{source} is missing required columns: {missing}")
+
+
+def add_phase_loss_endpoints(
+    steps: pd.DataFrame, phases: pd.DataFrame, source: str
+) -> pd.DataFrame:
+    """Add phase endpoint losses omitted by the streamed FP32 E2 analyzer."""
+    step_keys = ["key", "layer", "module", "step"]
+    phase_keys = ["key", "layer", "module", "start_step", "end_step"]
+    require_columns(steps, [*step_keys, "wudi_loss"], f"{source} {STEP_FILE}")
+    require_columns(
+        phases, [*phase_keys, "wudi_loss_change"], f"{source} {PHASE_FILE}"
+    )
+    if steps.duplicated(step_keys).any():
+        raise ValueError(f"Duplicate step keys found in {source} {STEP_FILE}")
+
+    result = phases.copy()
+    lookup = steps[[*step_keys, "wudi_loss"]]
+    for endpoint in ("start", "end"):
+        step_column = f"{endpoint}_step"
+        loss_column = f"wudi_loss_{endpoint}"
+        inferred = lookup.rename(columns={"step": step_column, "wudi_loss": loss_column})
+        if loss_column in result:
+            result = result.drop(columns=loss_column)
+        result = result.merge(
+            inferred,
+            on=["key", "layer", "module", step_column],
+            how="left",
+            validate="many_to_one",
+        )
+        if result[loss_column].isna().any():
+            missing = result.loc[
+                result[loss_column].isna(),
+                ["key", "layer", "module", step_column],
+            ].head(10)
+            raise ValueError(
+                f"Cannot infer {loss_column} for {source} {PHASE_FILE}; "
+                f"first missing endpoints: {missing.to_dict(orient='records')}"
+            )
+
+    expected_change = result["wudi_loss_end"] - result["wudi_loss_start"]
+    observed_change = pd.to_numeric(result["wudi_loss_change"], errors="coerce")
+    consistent = np.isclose(
+        observed_change,
+        expected_change,
+        rtol=1e-7,
+        atol=1e-12,
+        equal_nan=False,
+    )
+    if not bool(np.all(consistent)):
+        bad = result.loc[
+            ~consistent,
+            ["key", "layer", "module", "phase", "wudi_loss_change"],
+        ].head(10)
+        raise ValueError(
+            f"{source} phase loss changes disagree with step endpoint losses; "
+            f"first mismatches: {bad.to_dict(orient='records')}"
+        )
+    return result
 
 
 def paired_frame(
@@ -278,10 +475,9 @@ def plot_trajectories(
     panels = [
         ("total_displacement_norm", r"$||\tau^t-\tau^{TA}||_F$", "Distance from TA"),
         ("low_fraction", "Low-curvature fraction", "Low-curvature displacement"),
-        ("rayleigh_quotient", "Rayleigh quotient", "Effective curvature"),
         ("wudi_loss_relative_to_ta", r"$L(\tau^t)/L(\tau^{TA})$", "Original WUDI objective"),
     ]
-    fig, axes = plt.subplots(2, 2, figsize=(12, 8), sharex=True)
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.5), sharex=True)
     for method, group in summary.groupby("method"):
         group = group.sort_values("step")
         for ax, (metric, ylabel, title) in zip(axes.flat, panels):
@@ -289,9 +485,9 @@ def plot_trajectories(
             ax.set_ylabel(ylabel)
             ax.set_title(title)
             ax.grid(True, alpha=0.3)
-    for ax in axes[-1, :]:
+    for ax in axes:
         ax.set_xlabel("Optimization step")
-    axes[0, 0].legend()
+    axes[0].legend()
     fig.suptitle("E5: original WUDI vs TA-WUDI trajectories")
     fig.tight_layout()
     fig.savefig(output_path, dpi=dpi)
@@ -306,7 +502,6 @@ def plot_phase_comparison(
 ) -> None:
     panels = [
         ("total_displacement_energy", "Total update energy"),
-        ("low_energy", "Low-curvature update energy"),
         ("low_fraction", "Low-curvature fraction"),
         ("rayleigh_quotient", "Rayleigh quotient"),
     ]
@@ -314,7 +509,7 @@ def plot_phase_comparison(
     methods = [method for method in labels if method in set(summary["method"])]
     x = np.arange(len(phases), dtype=float)
     width = 0.36
-    fig, axes = plt.subplots(1, 4, figsize=(17, 4.5))
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.5))
     for method_index, method in enumerate(methods):
         method_frame = summary.loc[summary["method"] == method].set_index("phase")
         positions = x + (method_index - (len(methods) - 1) / 2.0) * width
@@ -390,6 +585,8 @@ def main() -> int:
     ta_steps = load_csv(ta_wudi_dir, STEP_FILE, "ta_wudi")
     wudi_phases = load_csv(wudi_dir, PHASE_FILE, "wudi")
     ta_phases = load_csv(ta_wudi_dir, PHASE_FILE, "ta_wudi")
+    wudi_phases = add_phase_loss_endpoints(wudi_steps, wudi_phases, "WUDI")
+    ta_phases = add_phase_loss_endpoints(ta_steps, ta_phases, "TA-WUDI")
 
     paired_steps = paired_frame(
         wudi_steps, ta_steps, STEP_KEYS, STEP_METRICS, STEP_FILE, args.eps
