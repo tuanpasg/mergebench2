@@ -36,8 +36,9 @@ class MergingMethod:
         cfs_ridge: float = 1e-5,
         loss_steps: list = None,
         snapshot_callback=None,
+        check_interval: int = 5,
+        stability_eps: float = 1e-12,
     ):
-        loss_steps = [0, 1, 10, 50, 100, iter_num]
         metrics = []
         if cfs_ridge < 0:
             raise ValueError(f"cfs_ridge must be >= 0, got {cfs_ridge}")
@@ -138,81 +139,41 @@ class MergingMethod:
             weight_decay=weight_decay,
         )
 
-        active_loss_steps = set(loss_steps or [])
+        if not isinstance(check_interval, int) or isinstance(check_interval, bool) or check_interval <= 0:
+            raise ValueError("check_interval must be a positive integer")
+        if not 0 < stability_eps < float("inf"):
+            raise ValueError("stability_eps must be finite and > 0")
+        # None uses the regular check schedule; [] disables metric collection.
+        active_loss_steps = set(
+            range(0, iter_num + 1, check_interval) if loss_steps is None else loss_steps
+        )
+        previous_check = merging_vector.detach().clone() if active_loss_steps else None
         if snapshot_callback is not None:
             snapshot_callback(0, merging_vector, vectors_f, weights)
 
         def _measure_loss_and_gradient_norm(step: int):
-            opt.zero_grad(set_to_none=True)
-
-            # ── per-task losses (exact decomposition, no extra forward pass) ──
-            disturbing = merging_vector.unsqueeze(0) - vectors_f          # (n_task, out, in)
-            inner = torch.matmul(disturbing, vectors_f.transpose(1, 2))   # (n_task, out, out)
-            per_task_losses = (
-                (inner * inner).sum(dim=(1, 2)) / l2_norms               # (n_task,)
-            )
-
-            # ── per-task gradients via autograd ──
-            # Re-compute individually to get isolated gradients per task
-            per_task_grads = []
-            for k in range(n_task):
-                grad = torch.autograd.grad(
-                    per_task_losses[k],
-                    merging_vector,
-                    retain_graph=True,
-                )[0]
-                per_task_grads.append(
-                    grad.detach().float().clone()
-                )
-
-            # ── gradient alignment (pairwise cosine similarity) ──
-            flat_grads = torch.stack([g.reshape(-1) for g in per_task_grads])  # (n_task, d)
-            norms = flat_grads.norm(dim=1, keepdim=True).clamp(min=1e-12)
-            normed = flat_grads / norms
-            cos_sim_matrix = normed @ normed.T                                  # (n_task, n_task)
-            if n_task > 1:
-                mask = torch.triu(
-                    torch.ones(n_task, n_task, device=dev, dtype=torch.bool),
-                    diagonal=1,
-                )
-                mean_alignment = cos_sim_matrix[mask].mean().item()
-            else:
-                mean_alignment = float("nan")
-
-            # ── per-task loss variance ──
-            task_loss_vals = per_task_losses.detach().float()
-            loss_variance = task_loss_vals.var(unbiased=False).item()
-
-            # ── aggregate gradient norm (restore for optimizer) ──
-            opt.zero_grad(set_to_none=True)
+            # Evaluate every scalar at the current (post-update) FP32 solution.
+            # autograd.grad leaves Adam's .grad buffers and state untouched.
             wudi_loss, prox_loss = _wudi_objective_components(merging_vector)
-            loss = wudi_loss + prox_loss
-            loss.backward()
-            agg_grad_norm = merging_vector.grad.detach().float().norm(p=2).item()
-            anchor_distance_sq = torch.sum(
-                (merging_vector - anchor) ** 2
-            )
-
-            metrics.append({
-                "step": step,
-                "loss": float(loss.detach().float().cpu().item()),
-                "wudi_loss": float(wudi_loss.detach().cpu().item()),
-                "prox_loss": float(prox_loss.detach().cpu().item()),
-                "anchor_distance_sq": float(
-                    anchor_distance_sq.detach().cpu().item()
-                ),
-                "anchor_distance": float(
-                    torch.sqrt(anchor_distance_sq).detach().cpu().item()
-                ),
-                "effective_prox_lambda": float(lambda_layer),
-                "alpha": float(alpha),
-                "gradient_norm": agg_grad_norm,
-                # ── new fields ──
-                "per_task_losses": per_task_losses.detach().float().cpu().tolist(),
-                "loss_variance": loss_variance,
-                "mean_gradient_alignment": mean_alignment,
-                "cos_sim_matrix": cos_sim_matrix.detach().cpu().tolist(),
-            })
+            total_objective = wudi_loss + prox_loss
+            gradient = torch.autograd.grad(total_objective, merging_vector)[0]
+            with torch.no_grad():
+                distance_from_ta = (merging_vector - anchor).norm().item()
+                window_update_norm = (
+                    (merging_vector - previous_check).norm().item()
+                    if step > 0 else float("nan")
+                )
+                metrics.append({
+                    "step": step,
+                    "distance_from_ta": distance_from_ta,
+                    "window_update_norm": window_update_norm,
+                    "stability_ratio": window_update_norm / (distance_from_ta + stability_eps),
+                    "wudi_loss": wudi_loss.item(),
+                    "prox_loss": prox_loss.item(),
+                    "total_objective": total_objective.item(),
+                    "gradient_norm": gradient.norm().item(),
+                })
+                previous_check.copy_(merging_vector)
 
         if 0 in active_loss_steps:
             _measure_loss_and_gradient_norm(step=0)
@@ -236,7 +197,11 @@ class MergingMethod:
             return
 
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        required_fields = ["key", "step", "loss", "gradient_norm"]
+        required_fields = [
+            "step", "key", "distance_from_ta", "window_update_norm",
+            "stability_ratio", "wudi_loss", "prox_loss", "total_objective",
+            "gradient_norm",
+        ]
         extra_fields = sorted({
             field
             for row in rows
@@ -462,6 +427,8 @@ class MergingMethod:
         loss_log_path: str = None,
         verbose: bool = True,
         snapshot_writer=None,
+        check_interval: int = 5,
+        stability_eps: float = 1e-12,
     ):
         """
         WUDI-style merge:
@@ -483,7 +450,7 @@ class MergingMethod:
         if device == "cuda" and not torch.cuda.is_available():
             device = "cpu"
         dev = torch.device(device)
-        loss_steps = list(range(iter_num + 1)) if loss_log_path else []
+        loss_steps = None if loss_log_path else []
         loss_log_rows = []
 
         for k in tqdm.tqdm(base_keys, desc="WUDI merge (per-key)"):
@@ -507,6 +474,8 @@ class MergingMethod:
                     warm_start=warm_start,
                     cfs_ridge=cfs_ridge,
                     loss_steps=loss_steps,
+                    check_interval=check_interval,
+                    stability_eps=stability_eps,
                     snapshot_callback=snapshot_writer.callback(k) if snapshot_writer is not None else None,
                 )
                 if loss_log_path and metrics:
@@ -560,6 +529,8 @@ class MergingMethod:
         cfs_ridge: float = 1e-5,
         loss_log_path: str = None,
         verbose: bool = True,
+        check_interval: int = 5,
+        stability_eps: float = 1e-12,
     ):
         """
         Sparsed WUDI-style merge:
@@ -592,7 +563,7 @@ class MergingMethod:
         if device == "cuda" and not torch.cuda.is_available():
             device = "cpu"
         dev = torch.device(device)
-        loss_steps = list(range(iter_num + 1)) if loss_log_path else []
+        loss_steps = None if loss_log_path else []
         loss_log_rows = []
 
         for k in tqdm.tqdm(base_keys, desc="Sparsed WUDI merge (per-key)"):
@@ -619,6 +590,8 @@ class MergingMethod:
                     warm_start=warm_start,
                     cfs_ridge=cfs_ridge,
                     loss_steps=loss_steps,
+                    check_interval=check_interval,
+                    stability_eps=stability_eps,
                 )
                 if loss_log_path and metrics:
                     loss_log_rows.extend({
@@ -669,6 +642,8 @@ class MergingMethod:
         cfs_ridge: float = 1e-5,
         loss_log_path: str = None,
         verbose: bool = True,
+        check_interval: int = 5,
+        stability_eps: float = 1e-12,
     ):
         """
         WUDI-style merge:
@@ -748,7 +723,7 @@ class MergingMethod:
         if device == "cuda" and not torch.cuda.is_available():
             device = "cpu"
         dev = torch.device(device)
-        loss_steps = list(range(iter_num + 1)) if loss_log_path else []
+        loss_steps = None if loss_log_path else []
         loss_log_rows = []
 
         for k in tqdm.tqdm(base_keys, desc="WUDI merge (per-key)"):
@@ -772,6 +747,8 @@ class MergingMethod:
                     warm_start=warm_start,
                     cfs_ridge=cfs_ridge,
                     loss_steps=loss_steps,
+                    check_interval=check_interval,
+                    stability_eps=stability_eps,
                 )
                 if loss_log_path and metrics:
                     loss_log_rows.extend({

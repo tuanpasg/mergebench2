@@ -107,6 +107,10 @@ def parse_args():
                     choices=["ties_sparsify", "dare_sparsify"],
                     default="ties_sparsify",
                     help="Sparsification variant for sparsed_wudi_merge")
+    ap.add_argument("--check_interval", type=int, default=5,
+                    help="Number of Adam steps between per-layer stability checks")
+    ap.add_argument("--stability_eps", type=float, default=1e-12,
+                    help="Positive epsilon in the relative solution movement denominator")
     ap.add_argument("--wudi_loss_log_csv", default=None,
                     help="CSV path for WUDI metric logs. Default: <out>/wudi_loss_by_key.csv")
     return ap.parse_args()
@@ -173,6 +177,8 @@ def main():
             "fallback_scaling": args.wudi_fallback_scaling,
             "eps": 1e-12,
             "loss_log_path": wudi_loss_log_csv,
+            "check_interval": args.check_interval,
+            "stability_eps": args.stability_eps,
             "verbose": True,
         }
         if args.merge_method == "sparsed_wudi_merge":
