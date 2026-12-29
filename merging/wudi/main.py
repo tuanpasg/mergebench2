@@ -94,9 +94,9 @@ def parse_args():
                     help="Strength of the WUDI proximal penalty around the cold initialization")
     ap.add_argument("--wudi_device", default="cuda", help="cuda recommended; cpu will be very slow")
     ap.add_argument("--wudi_warm_start", action="store_true",
-                    help="Enable closed-form warm start for WUDI optimization")
+                    help="Solve WUDI directly without Adam. Positive alpha selects TA anchoring.")
     ap.add_argument("--wudi_cfs_ridge", type=float, default=1e-5,
-                    help="Ridge regularization used by WUDI closed-form warm start")
+                    help="Per-task ridge for closed-form WUDI. Ignored when wudi_alpha > 0.")
     ap.add_argument("--wudi_fallback", choices=["task_arithmetic", "zero"], default="task_arithmetic",
                     help="How to merge keys not optimized by WUDI")
     ap.add_argument("--wudi_fallback_scaling", type=float, default=1.0,

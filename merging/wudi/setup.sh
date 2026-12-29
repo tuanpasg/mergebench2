@@ -64,10 +64,10 @@ python3 main.py \
 
 # NEW TA-ADAM_WUDI GEMMA
 python3 main_gemma.py \
- --out ~/outs/wudi_ta_gemma_fp32_1_iter_5 \
+ --out /workspace/outs/wudi_ta_gemma_fp32_0.1_iter_300 \
  --merge_method wudi_merge \
- --wudi_iter 5 \
- --wudi_alpha 1 \
+ --wudi_iter 300 \
+ --wudi_alpha 0.1 \
  --wudi_weight_decay 0.0 \
  --wudi_device cuda \
  --exclude ".*embed.*" ".*lm_head.*"

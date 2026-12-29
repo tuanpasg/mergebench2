@@ -16,6 +16,28 @@ def load_file(filename):
     return load(Path(filename).read_bytes())
 
 
+def check_closed_form(optimize):
+    vectors = [torch.tensor([[1., 2., 0.]]), torch.tensor([[0., 3., 1.]])]
+    kwargs = dict(self=None, vecs_cpu=vectors, dev=torch.device("cpu"), iter_num=300,
+                  lr=1e-5, weight_decay=0., eps=1e-12, warm_start=True)
+    # Check stationarity against the two objectives independently of the solver.
+    for alpha, ridge in [(0., 0.3), (1., 0.), (1., 0.3)]:
+        result, metrics = optimize(**kwargs, alpha=alpha, cfs_ridge=ridge)
+        assert not metrics
+        x = result.double().requires_grad_()
+        loss = 0.
+        for v in vectors:
+            v = v.double()
+            delta = x - v
+            term = (delta @ v.T).square().sum()
+            if alpha == 0:
+                term += ridge * delta.square().sum()
+            loss += term / (v.square().sum() + kwargs["eps"])
+        loss += alpha * 2 / 3 * (x - sum(vectors)).square().sum()
+        grad, = torch.autograd.grad(loss, x)
+        torch.testing.assert_close(grad, torch.zeros_like(x), atol=2e-6, rtol=0.)
+
+
 def main():
     # Extract the actual optimizer without importing model-loading dependencies.
     source = ast.parse(Path(__file__).with_name("merge.py").read_text(encoding="utf-8"))
@@ -24,6 +46,7 @@ def main():
     namespace = {"torch": torch}
     exec(compile(ast.Module(body=[method], type_ignores=[]), "merge.py", "exec"), namespace)
     optimize = namespace[method.name]
+    check_closed_form(optimize)
     torch.manual_seed(42)
     vectors = [torch.randn(3, 4).bfloat16() for _ in range(3)]
     kwargs = dict(self=None, vecs_cpu=vectors, dev=torch.device("cpu"), iter_num=300,

@@ -94,40 +94,27 @@ class MergingMethod:
 
         init_delta = cold_init
         if warm_start:
-            # Path CFS Only
-            identity = torch.eye(in_dim, device=dev, dtype=torch.float32)
-            A = torch.zeros((in_dim, in_dim), device=dev, dtype=torch.float32)
-            B = torch.zeros((out_dim, in_dim), device=dev, dtype=torch.float32)
+            A = vectors_f.new_zeros((in_dim, in_dim))
+            B = vectors_f.new_zeros((out_dim, in_dim))
 
-            for i in range(n_task):
-                v = vectors_f[i].float()
-                w = weights[i].float()
+            for v, w in zip(vectors_f, weights):
+                gram = v.T @ v
+                # Original WUDI (Eq. 20) regularizes each task Gram matrix.
+                if alpha == 0:
+                    gram.diagonal().add_(cfs_ridge)
+                A += w * gram
+                B += w * (v @ gram)
 
-                vt_v = v.T @ v
-                regularized_gram = vt_v + cfs_ridge * identity
-                A += w * regularized_gram
-                B += w * (v @ regularized_gram)
+            # TA-anchored WUDI (Eq. 3.51) regularizes the aggregated system.
+            if alpha > 0:
+                A.diagonal().add_(lambda_layer)
+                B.add_(anchor, alpha=lambda_layer)
 
-            try:
-                warm_init = torch.linalg.solve(A.T, B.T).T.to(dtype=orig_dtype)
-                with torch.no_grad():
-                    cold_loss = _wudi_objective(cold_init).detach().float()
-                    warm_loss = _wudi_objective(warm_init).detach().float()
-
-                if bool(torch.isfinite(warm_loss).item()) and bool((warm_loss <= cold_loss).item()):
-                    init_delta = warm_init
-                else:
-                    init_delta = warm_init
-                    print(
-                        "       [WARMING] loss warm_init > cold_init "
-                        f"(cold_loss={cold_loss.item()}, warm_loss={warm_loss.item()})"
-                    )
-            except RuntimeError:
-                print("     [WARNING] WUDI warm_init neglected; falling back to cold_init (CFS solve failed)")
-                init_delta = cold_init
-
-            merging_vector = torch.nn.Parameter(init_delta.float().detach().clone())
-            return merging_vector.detach().to(dtype=orig_dtype, device="cpu"), metrics
+            solution = torch.linalg.solve(A.T, B.T).T
+            result = solution.detach().to(dtype=orig_dtype, device="cpu")
+            if not torch.isfinite(result).all():
+                raise RuntimeError("WUDI closed-form solution contains non-finite values")
+            return result, metrics
 
         merging_vector = torch.nn.Parameter(init_delta.float().detach().clone())
         assert anchor.data_ptr() != merging_vector.data_ptr(), (
