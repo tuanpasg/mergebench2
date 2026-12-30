@@ -72,6 +72,16 @@ python3 main_gemma.py \
  --wudi_device cuda \
  --exclude ".*embed.*" ".*lm_head.*"
 
+# TA-WUDI-CFS GEMMA 
+python3 main_gemma.py \
+ --out /workspace/outs/wudi_ta_gemma_fp32_cfs \
+ --merge_method wudi_merge \
+ --wudi_device cuda \
+ --exclude ".*embed.*" ".*lm_head.*"\
+ --wudi_warm_start \
+ --wudi_alpha 1.0 \
+ --wudi_cfs_ridge 0
+
 python3 main.py \
  --out /workspace/outs/wudi_test \
  --merge_method wudi_merge \

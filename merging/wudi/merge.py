@@ -83,14 +83,16 @@ class MergingMethod:
             wudi_loss = torch.sum(
                 (inner * inner) / l2_norms.view(-1, 1, 1)
             )
+            if alpha == 0:
+                return wudi_loss, None, wudi_loss
+
             prox_loss = lambda_layer * torch.sum(
                 (candidate - anchor) ** 2
             )
-            return wudi_loss, prox_loss
+            return wudi_loss, prox_loss, wudi_loss + prox_loss
 
         def _wudi_objective(candidate: torch.Tensor) -> torch.Tensor:
-            wudi_loss, prox_loss = _wudi_objective_components(candidate)
-            return wudi_loss + prox_loss
+            return _wudi_objective_components(candidate)[2]
 
         init_delta = cold_init
         if warm_start:
@@ -141,8 +143,7 @@ class MergingMethod:
         def _measure_loss_and_gradient_norm(step: int):
             # Evaluate every scalar at the current (post-update) FP32 solution.
             # autograd.grad leaves Adam's .grad buffers and state untouched.
-            wudi_loss, prox_loss = _wudi_objective_components(merging_vector)
-            total_objective = wudi_loss + prox_loss
+            wudi_loss, prox_loss, total_objective = _wudi_objective_components(merging_vector)
             gradient = torch.autograd.grad(total_objective, merging_vector)[0]
             with torch.no_grad():
                 distance_from_ta = (merging_vector - anchor).norm().item()
@@ -156,7 +157,7 @@ class MergingMethod:
                     "window_update_norm": window_update_norm,
                     "stability_ratio": window_update_norm / (distance_from_ta + stability_eps),
                     "wudi_loss": wudi_loss.item(),
-                    "prox_loss": prox_loss.item(),
+                    "prox_loss": 0.0 if prox_loss is None else prox_loss.item(),
                     "total_objective": total_objective.item(),
                     "gradient_norm": gradient.norm().item(),
                 })
